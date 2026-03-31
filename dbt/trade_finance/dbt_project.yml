@@ -1,0 +1,35 @@
+name: 'trade_finance'
+version: '1.0.0'
+config-version: 2
+
+profile: 'trino_iceberg'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  trade_finance:
+    # Iceberg REST catalog does not support CREATE VIEW; use Iceberg tables for staging.
+    staging:
+      +materialized: table
+      +schema: silver
+    intermediate:
+      +materialized: table
+      +schema: silver
+    marts:
+      +materialized: table
+      +schema: gold
+      +post-hook:
+        - "ALTER TABLE {{ this }} EXECUTE optimize"
+
+seeds:
+  trade_finance:
+    +schema: silver

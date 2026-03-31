@@ -1,0 +1,28 @@
+trino_iceberg:
+  target: dev
+  outputs:
+    # Local laptop: nothing listens on :8080 until you forward Trino from the cluster.
+    #   ./scripts/port_forward_trino.sh
+    #   # or: kubectl port-forward svc/trino-coordinator 8080:8080 -n data-platform
+    # If 8080 is busy: TRINO_LOCAL_PORT=8081 ./scripts/port_forward_trino.sh and set TRINO_PORT below.
+    dev:
+      type: trino
+      method: none
+      host: "{{ env_var('TRINO_HOST', 'localhost') }}"
+      port: "{{ env_var('TRINO_PORT', '8080') | as_number }}"
+      user: dbt_runner
+      database: iceberg
+      schema: silver
+      threads: 4
+      prepared_statements_enabled: true
+    # Pod/Job inside the same Kubernetes namespace as Trino
+    k8s:
+      type: trino
+      method: none
+      host: trino-coordinator
+      port: 8080
+      user: dbt_runner
+      database: iceberg
+      schema: silver
+      threads: 4
+      prepared_statements_enabled: true

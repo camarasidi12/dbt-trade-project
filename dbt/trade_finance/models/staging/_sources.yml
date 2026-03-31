@@ -1,0 +1,63 @@
+version: 2
+
+sources:
+  - name: bronze
+    schema: bronze
+    database: iceberg
+    description: "Raw Trade Finance data ingested from source systems"
+    freshness:
+      warn_after: { count: 6, period: hour }
+      error_after: { count: 24, period: hour }
+    loaded_at_field: _ingested_at
+
+    tables:
+      - name: counterparties
+        description: "Counterparty master data - banks and corporates"
+        columns:
+          - name: counterparty_id
+            description: "Unique counterparty identifier"
+            tests:
+              - unique
+              - not_null
+          - name: jurisdiction_code
+            description: "Jurisdiction code (FR, BE, LU, etc.)"
+            tests:
+              - not_null
+
+      - name: letters_of_credit
+        description: "Letters of Credit and Bank Guarantees"
+        columns:
+          - name: lc_id
+            description: "Unique LC/Guarantee identifier"
+            tests:
+              - unique
+              - not_null
+          - name: applicant_id
+            description: "FK to counterparties"
+            tests:
+              - not_null
+              - relationships:
+                  to: source('bronze', 'counterparties')
+                  field: counterparty_id
+
+      - name: transactions
+        description: "Trade finance transactions (drawings, payments, fees)"
+        columns:
+          - name: transaction_id
+            description: "Unique transaction identifier"
+            tests:
+              - unique
+              - not_null
+          - name: lc_id
+            description: "FK to letters_of_credit"
+            tests:
+              - not_null
+
+      - name: compliance_alerts
+        description: "AML/Compliance screening alerts"
+        columns:
+          - name: alert_id
+            description: "Unique alert identifier"
+            tests:
+              - unique
+              - not_null

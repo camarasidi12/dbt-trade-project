@@ -1,0 +1,262 @@
+# Prometheus - scrapes Trino JMX metrics
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: data-platform
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+
+    scrape_configs:
+      - job_name: 'trino-coordinator'
+        metrics_path: /metrics
+        static_configs:
+          - targets: ['trino-coordinator:8080']
+            labels:
+              component: coordinator
+
+      - job_name: 'trino-workers'
+        metrics_path: /metrics
+        static_configs:
+          - targets: ['trino-worker:8080']
+            labels:
+              component: worker
+
+      - job_name: 'minio'
+        metrics_path: /minio/v2/metrics/cluster
+        static_configs:
+          - targets: ['minio:9000']
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: data-platform
+  labels:
+    app: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.51.0
+          ports:
+            - containerPort: 9090
+          args:
+            - '--config.file=/etc/prometheus/prometheus.yml'
+            - '--storage.tsdb.retention.time=30d'
+            - '--storage.tsdb.path=/prometheus'
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus/prometheus.yml
+              subPath: prometheus.yml
+            - name: data
+              mountPath: /prometheus
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "250m"
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: data-platform
+spec:
+  selector:
+    app: prometheus
+  ports:
+    - port: 9090
+      targetPort: 9090
+---
+# Grafana - dashboards for observability
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: data-platform
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: true
+        editable: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-provider
+  namespace: data-platform
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: 'default'
+        folder: 'Trade Finance Platform'
+        type: file
+        options:
+          path: /var/lib/grafana/dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: data-platform
+data:
+  trino-observability.json: |
+    {
+      "dashboard": {
+        "title": "Trade Finance - Trino Observability",
+        "tags": ["trino", "data-platform", "poc"],
+        "timezone": "browser",
+        "panels": [
+          {
+            "title": "Active Queries",
+            "type": "stat",
+            "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+            "targets": [{
+              "expr": "trino_execution_running_queries",
+              "legendFormat": "Running Queries"
+            }]
+          },
+          {
+            "title": "Query Latency (p95)",
+            "type": "timeseries",
+            "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+            "targets": [{
+              "expr": "histogram_quantile(0.95, rate(trino_execution_wall_time_seconds_bucket[5m]))",
+              "legendFormat": "p95 Latency"
+            }]
+          },
+          {
+            "title": "Queries per Minute",
+            "type": "timeseries",
+            "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+            "targets": [{
+              "expr": "rate(trino_execution_completed_queries_total[5m]) * 60",
+              "legendFormat": "Queries/min"
+            }]
+          },
+          {
+            "title": "Memory Usage by Worker",
+            "type": "timeseries",
+            "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
+            "targets": [{
+              "expr": "trino_memory_pool_general_bytes_used / trino_memory_pool_general_bytes_max * 100",
+              "legendFormat": "{{instance}} Memory %"
+            }]
+          },
+          {
+            "title": "Failed Queries",
+            "type": "stat",
+            "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+            "targets": [{
+              "expr": "increase(trino_execution_failed_queries_total[1h])",
+              "legendFormat": "Failed (1h)"
+            }]
+          },
+          {
+            "title": "MinIO Storage Used",
+            "type": "stat",
+            "gridPos": { "h": 6, "w": 6, "x": 12, "y": 0 },
+            "targets": [{
+              "expr": "minio_cluster_usage_total_bytes / 1073741824",
+              "legendFormat": "Storage (GB)"
+            }]
+          }
+        ],
+        "time": { "from": "now-6h", "to": "now" },
+        "refresh": "30s"
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: data-platform
+  labels:
+    app: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:10.4.1
+          ports:
+            - containerPort: 3000
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              value: admin
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              value: admin123
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+          volumeMounts:
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources
+            - name: dashboards-provider
+              mountPath: /etc/grafana/provisioning/dashboards
+            - name: dashboards
+              mountPath: /var/lib/grafana/dashboards
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "256Mi"
+              cpu: "250m"
+      volumes:
+        - name: datasources
+          configMap:
+            name: grafana-datasources
+        - name: dashboards-provider
+          configMap:
+            name: grafana-dashboards-provider
+        - name: dashboards
+          configMap:
+            name: grafana-dashboards
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: data-platform
+spec:
+  type: NodePort
+  selector:
+    app: grafana
+  ports:
+    - port: 3000
+      targetPort: 3000
+      nodePort: 30301

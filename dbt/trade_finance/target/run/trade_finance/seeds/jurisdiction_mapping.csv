@@ -1,0 +1,14 @@
+
+    
+    
+    
+    create table "iceberg"."silver_silver"."jurisdiction_mapping" ("code" VARCHAR,"label" VARCHAR,"region" VARCHAR,"regulatory" VARCHAR) 
+  ;
+    -- dbt seed --
+    
+          insert into "iceberg"."silver_silver"."jurisdiction_mapping" ("code", "label", "region", "regulatory") values
+          (?,?,?,?),(?,?,?,?),(?,?,?,?),(?,?,?,?),(?,?,?,?),(?,?,?,?),(?,?,?,?),(?,?,?,?)
+      
+
+;
+  

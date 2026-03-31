@@ -1,0 +1,33 @@
+version: 2
+
+models:
+  - name: fct_daily_transactions
+    description: "Daily transaction summary by jurisdiction and product type. Incremental with 3-day lookback."
+    columns:
+      - name: transaction_date
+        tests:
+          - not_null
+      - name: transaction_count
+        tests:
+          - not_null
+      - name: total_amount
+        tests:
+          - not_null
+
+  - name: dim_counterparties
+    description: "Counterparty dimension with risk profile, KYC status and exposure metrics."
+    columns:
+      - name: counterparty_id
+        tests:
+          - unique
+          - not_null
+      - name: jurisdiction_group
+        tests:
+          - not_null
+
+  - name: fct_compliance_summary
+    description: "Compliance alert summary with resolution metrics and false positive rates."
+    columns:
+      - name: alert_count
+        tests:
+          - not_null

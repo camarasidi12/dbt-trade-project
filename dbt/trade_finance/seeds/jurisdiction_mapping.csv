@@ -1,0 +1,9 @@
+code,label,region,regulatory
+FR,France,EU_WEST,ACPR / MiFID II
+BE,Belgique,EU_WEST,NBB / MiFID II
+LU,Luxembourg,EU_WEST,CSSF / MiFID II
+DE,Allemagne,EU_CENTRAL,BaFin / MiFID II
+GB,Royaume-Uni,UK,FCA
+US,États-Unis,AMERICAS,OCC / FinCEN
+SG,Singapour,APAC,MAS
+HK,Hong Kong,APAC,HKMA

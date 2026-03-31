@@ -1,0 +1,276 @@
+# Trino configuration via ConfigMap
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trino-config
+  namespace: data-platform
+data:
+  # Coordinator config
+  config-coordinator.properties: |
+    coordinator=true
+    node-scheduler.include-coordinator=false
+    http-server.http.port=8080
+    discovery.uri=http://trino-coordinator:8080
+    query.max-memory=1GB
+    query.max-memory-per-node=512MB
+
+  # Worker config
+  config-worker.properties: |
+    coordinator=false
+    http-server.http.port=8080
+    discovery.uri=http://trino-coordinator:8080
+    query.max-memory=1GB
+    query.max-memory-per-node=512MB
+
+  # Common configs
+  node.properties: |
+    node.environment=poc
+    node.data-dir=/data/trino
+
+  jvm-coordinator.config: |
+    -server
+    -Xmx1G
+    -XX:+UseG1GC
+    -XX:G1HeapRegionSize=32M
+    -XX:+ExplicitGCInvokesConcurrent
+    -XX:+HeapDumpOnOutOfMemoryError
+    -XX:+ExitOnOutOfMemoryError
+    -Djdk.attach.allowAttachSelf=true
+
+  jvm-worker.config: |
+    -server
+    -Xmx1G
+    -XX:+UseG1GC
+    -XX:G1HeapRegionSize=32M
+    -XX:+ExplicitGCInvokesConcurrent
+    -XX:+HeapDumpOnOutOfMemoryError
+    -XX:+ExitOnOutOfMemoryError
+    -Djdk.attach.allowAttachSelf=true
+
+  log.properties: |
+    io.trino=INFO
+    io.trino.plugin.iceberg=DEBUG
+
+  # Iceberg connector
+  iceberg.properties: |
+    connector.name=iceberg
+    iceberg.catalog.type=rest
+    iceberg.rest-catalog.uri=http://iceberg-rest-catalog:8181
+    fs.native-s3.enabled=true
+    s3.endpoint=http://minio:9000
+    s3.region=us-east-1
+    s3.path-style-access=true
+    s3.aws-access-key=minioadmin
+    s3.aws-secret-key=minioadmin123
+    iceberg.max-partitions-per-writer=512
+
+  # Resource groups for workload isolation
+  resource-groups.properties: |
+    resource-groups.configuration-manager=file
+    resource-groups.config-file=/etc/trino/resource-groups.json
+
+  resource-groups.json: |
+    {
+      "rootGroups": [
+        {
+          "name": "bi_dashboards",
+          "softMemoryLimit": "40%",
+          "hardConcurrencyLimit": 20,
+          "maxQueued": 100,
+          "schedulingPolicy": "weighted",
+          "schedulingWeight": 10,
+          "subGroups": [
+            {
+              "name": "metabase",
+              "softMemoryLimit": "30%",
+              "hardConcurrencyLimit": 10,
+              "maxQueued": 50
+            }
+          ]
+        },
+        {
+          "name": "etl",
+          "softMemoryLimit": "40%",
+          "hardConcurrencyLimit": 5,
+          "maxQueued": 20,
+          "schedulingPolicy": "weighted",
+          "schedulingWeight": 8,
+          "subGroups": [
+            {
+              "name": "dbt",
+              "softMemoryLimit": "35%",
+              "hardConcurrencyLimit": 4,
+              "maxQueued": 10
+            }
+          ]
+        },
+        {
+          "name": "adhoc",
+          "softMemoryLimit": "20%",
+          "hardConcurrencyLimit": 5,
+          "maxQueued": 50,
+          "schedulingPolicy": "weighted",
+          "schedulingWeight": 2,
+          "jmxExport": true
+        }
+      ],
+      "selectors": [
+        { "user": "metabase.*", "group": "bi_dashboards.metabase" },
+        { "user": "dbt.*", "group": "etl.dbt" },
+        { "user": ".*", "group": "adhoc" }
+      ]
+    }
+
+---
+# Trino Coordinator
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trino-coordinator
+  namespace: data-platform
+  labels:
+    app: trino
+    component: coordinator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: trino
+      component: coordinator
+  template:
+    metadata:
+      labels:
+        app: trino
+        component: coordinator
+    spec:
+      initContainers:
+        - name: wait-for-catalog
+          image: busybox:1.36
+          command: ['sh', '-c', 'until wget -q -O- http://iceberg-rest-catalog:8181/v1/config; do echo "Waiting for Iceberg REST Catalog..."; sleep 3; done']
+      containers:
+        - name: trino
+          image: trinodb/trino:435
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - name: config
+              mountPath: /etc/trino/config.properties
+              subPath: config-coordinator.properties
+            - name: config
+              mountPath: /etc/trino/node.properties
+              subPath: node.properties
+            - name: config
+              mountPath: /etc/trino/jvm.config
+              subPath: jvm-coordinator.config
+            - name: config
+              mountPath: /etc/trino/log.properties
+              subPath: log.properties
+            - name: config
+              mountPath: /etc/trino/catalog/iceberg.properties
+              subPath: iceberg.properties
+            - name: config
+              mountPath: /etc/trino/resource-groups.properties
+              subPath: resource-groups.properties
+            - name: config
+              mountPath: /etc/trino/resource-groups.json
+              subPath: resource-groups.json
+          resources:
+            requests:
+              memory: "1Gi"
+              cpu: "500m"
+            limits:
+              memory: "2Gi"
+              cpu: "1000m"
+          readinessProbe:
+            httpGet:
+              path: /v1/info
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /v1/info
+              port: 8080
+            initialDelaySeconds: 45
+            periodSeconds: 30
+      volumes:
+        - name: config
+          configMap:
+            name: trino-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: trino-coordinator
+  namespace: data-platform
+spec:
+  selector:
+    app: trino
+    component: coordinator
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+# Trino Workers
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trino-worker
+  namespace: data-platform
+  labels:
+    app: trino
+    component: worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: trino
+      component: worker
+  template:
+    metadata:
+      labels:
+        app: trino
+        component: worker
+    spec:
+      initContainers:
+        - name: wait-for-coordinator
+          image: busybox:1.36
+          command: ['sh', '-c', 'until wget -q -O- http://trino-coordinator:8080/v1/info; do echo "Waiting for Trino Coordinator..."; sleep 3; done']
+      containers:
+        - name: trino
+          image: trinodb/trino:435
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - name: config
+              mountPath: /etc/trino/config.properties
+              subPath: config-worker.properties
+            - name: config
+              mountPath: /etc/trino/node.properties
+              subPath: node.properties
+            - name: config
+              mountPath: /etc/trino/jvm.config
+              subPath: jvm-worker.config
+            - name: config
+              mountPath: /etc/trino/log.properties
+              subPath: log.properties
+            - name: config
+              mountPath: /etc/trino/catalog/iceberg.properties
+              subPath: iceberg.properties
+          resources:
+            requests:
+              memory: "1Gi"
+              cpu: "500m"
+            limits:
+              memory: "2Gi"
+              cpu: "1000m"
+          readinessProbe:
+            httpGet:
+              path: /v1/info
+              port: 8080
+            initialDelaySeconds: 20
+            periodSeconds: 10
+      volumes:
+        - name: config
+          configMap:
+            name: trino-config
